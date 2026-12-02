@@ -1,0 +1,153 @@
+#include <xc.h>
+#include <stdio.h>
+#pragma config FOSC = HS, WDTE = OFF, PWRTE = ON, BOREN = ON, LVP = OFF, CPD = OFF, WRT = OFF, CP = OFF
+#define _XTAL_FREQ 20000000
+#define RS RD1
+#define RW RD2
+#define EN RD3
+#define D4 RD4
+#define D5 RD5
+#define D6 RD6
+#define D7 RD7
+void Lcd_Port(char a) {
+    D4 = (a & 1) ? 1 : 0; D5 = (a & 2) ? 1 : 0;
+    D6 = (a & 4) ? 1 : 0; D7 = (a & 8) ? 1 : 0;
+}
+void Lcd_Cmd(char a) {
+    RS = 0;
+    Lcd_Port(a >> 4); EN = 1; __delay_ms(4); EN = 0;
+    Lcd_Port(a & 0x0F); EN = 1; __delay_ms(4); EN = 0;
+}
+void Lcd_Init() {
+    Lcd_Port(0x00); __delay_ms(20); RS = 0;
+    Lcd_Port(0x03); EN = 1; __delay_ms(4); EN = 0; __delay_ms(5);
+    Lcd_Port(0x03); EN = 1; __delay_ms(4); EN = 0; __delay_us(100);
+    Lcd_Port(0x03); EN = 1; __delay_ms(4); EN = 0;
+    Lcd_Port(0x02); EN = 1; __delay_ms(4); EN = 0;
+    Lcd_Cmd(0x28); Lcd_Cmd(0x0C); Lcd_Cmd(0x06); Lcd_Cmd(0x01); __delay_ms(2);
+}
+void Lcd_Set_Cursor(char row, char col) {
+    Lcd_Cmd((row == 1) ? (0x80 + col - 1) : (0xC0 + col - 1));
+}
+void Lcd_Write_Char(char a) {
+    RS = 1;
+    Lcd_Port(a >> 4); EN = 1; __delay_ms(4); EN = 0;
+    Lcd_Port(a & 0x0F); EN = 1; __delay_ms(4); EN = 0;
+}
+void Lcd_Write_String(char *a) {
+    for(int j=0; a[j] != '\0'; j++) Lcd_Write_Char(a[j]);
+}
+void write_eeprom_custom(unsigned char addr, unsigned char data) {
+    EEADR = addr; EEDATA = data; EECON1bits.EEPGD = 0;
+    EECON1bits.WREN = 1; INTCONbits.GIE = 0;
+    EECON2 = 0x55; EECON2 = 0xAA; EECON1bits.WR = 1;
+    while(EECON1bits.WR); INTCONbits.GIE = 1; EECON1bits.WREN = 0;
+}
+unsigned char read_eeprom_custom(unsigned char addr) {
+    EEADR = addr; EECON1bits.EEPGD = 0; EECON1bits.RD = 1;
+    return EEDATA;
+}
+char enter_password[16];
+void empty_pw() {
+    for(int j=0; j<16; j++) enter_password[j] = 0;
+    enter_password[0] = '0';
+    enter_password[1] = '0';
+    enter_password[2] = '0';
+    enter_password[3] = '0';
+    enter_password[4] = '#';
+}
+
+void write_eeprom_pass() {
+    for(int j=0; j<16; j++) write_eeprom_custom(j, enter_password[j]);
+}
+char keypad() {
+    RC4=0; RC5=1; RC6=1; RC7=1;
+    if(!RB4) return '7'; if(!RB5) return '4'; if(!RB6) return '1'; if(!RB7) return '*';
+    RC4=1; RC5=0; RC6=1; RC7=1;
+    if(!RB4) return '8'; if(!RB5) return '5'; if(!RB6) return '2'; if(!RB7) return '0';
+    RC4=1; RC5=1; RC6=0; RC7=1;
+    if(!RB4) return '9'; if(!RB5) return '6'; if(!RB6) return '3'; if(!RB7) return '#';
+    RC4=1; RC5=1; RC6=1; RC7=0;
+    if(!RB4) return 'A'; if(!RB5) return 'B'; if(!RB6) return 'C'; if(!RB7) return 'D';
+    return 0xFF;
+}
+char key_debouncing() {
+    char key;
+    do { key = keypad(); } while(key == 0xFF);
+    __delay_ms(20);
+    while(keypad() != 0xFF);
+    return key;
+}
+
+void enter_pw() {
+    for(int j=0; j<16; j++) {
+        char k = key_debouncing();
+        enter_password[j] = k;
+        if(k == '#') break;
+        Lcd_Set_Cursor(2, j+1);
+        Lcd_Write_Char('*');
+    }
+}
+int compare() {
+    for(int j=0; j<16; j++) {
+        char s = read_eeprom_custom(j);
+        char e = enter_password[j];
+        if(s == '#' && e == '#') return 1;
+        if(s != e) return 0;
+        if(s == '#' || e == '#') return 0;
+    }
+    return 1;
+}
+void open_door() {
+    Lcd_Cmd(0x01); Lcd_Set_Cursor(1, 4); Lcd_Write_String("MO CUA");
+    RC0 = 1;
+    for(int c=5; c>0; c--) {
+        char b[16]; sprintf(b, "DONG SAU %ds", c);
+        Lcd_Set_Cursor(2, 2); Lcd_Write_String(b);
+        __delay_ms(1000);
+    }
+    RC0 = 0;
+}
+void main() {
+    TRISD = 0x00;
+    TRISB = 0xF0;
+    TRISC = 0x00;
+    RC0 = 0;
+    OPTION_REGbits.nRBPU = 0;
+    RW = 0;
+    Lcd_Init();
+    if(read_eeprom_custom(0) == 0xFF) {
+        empty_pw();
+        write_eeprom_pass();
+    }
+    while(1) {
+        Lcd_Cmd(0x01); Lcd_Set_Cursor(1,1); Lcd_Write_String("* NHAP MK");
+        Lcd_Set_Cursor(2,1); Lcd_Write_String("# DOI MK");
+        char check = key_debouncing();
+        if(check == '*') {
+            Lcd_Cmd(0x01); Lcd_Set_Cursor(1,1); Lcd_Write_String("MAT KHAU:");
+            for(int j=0; j<16; j++) enter_password[j] = 0;
+            enter_pw();
+            if(compare()) {
+                open_door();
+            } else {
+                Lcd_Cmd(0x01); Lcd_Write_String("SAI MK");
+                __delay_ms(2000);
+            }
+        }
+        else if(check == '#') {
+            Lcd_Cmd(0x01); Lcd_Set_Cursor(1,1); Lcd_Write_String("MK CU:");
+            for(int j=0; j<16; j++) enter_password[j] = 0;
+            enter_pw();
+            if(compare()) {
+                Lcd_Cmd(0x01); Lcd_Set_Cursor(1,1); Lcd_Write_String("MK MOI:");
+                for(int j=0; j<16; j++) enter_password[j] = 0;
+                enter_pw();
+                write_eeprom_pass();
+                Lcd_Cmd(0x01); Lcd_Write_String("DA LUU!"); __delay_ms(2000);
+            } else {
+                Lcd_Cmd(0x01); Lcd_Write_String("MK SAI"); __delay_ms(2000);
+            }
+        }
+    }
+}
